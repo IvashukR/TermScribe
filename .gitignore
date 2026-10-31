@@ -1,0 +1,10 @@
+builds/
+build/
+CMakeCache.txt
+CMakeFiles/
+*.cmake
+*.o
+*.a
+*.so
+termscribe
+.vscode/

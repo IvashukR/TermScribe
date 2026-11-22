@@ -5,12 +5,10 @@
 class PathManager
 {
 public:
-    // Returns XDG-compliant data directory (~/.local/share/termscribe)
-    static std::filesystem::path getDataDir();
+    // Creates the data directory if needed and returns its path:
+    // XDG_DATA_HOME/termscribe or ~/.local/share/termscribe.
+    static std::filesystem::path ensureDataDir();
 
-    // Returns path to SQLite database (~/.local/share/termscribe/history.db)
+    // Returns the SQLite database path, creating the data directory if needed.
     static std::filesystem::path getDatabasePath();
-
-    // Returns absolute path to active shell configuration (~/.bashrc or ~/.zshrc)
-    static std::filesystem::path getShellConfigFile();
 };

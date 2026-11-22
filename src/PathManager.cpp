@@ -1,33 +1,41 @@
 #include "PathManager.hpp"
 #include <cstdlib>
-#include <iostream>
-#include <pwd.h>
-#include <unistd.h>
+#include <stdexcept>
 
-std::filesystem::path PathManager::getDataDir()
+std::filesystem::path PathManager::ensureDataDir()
 {
-    const char* stdHome = std::getenv("HOME");
-    if (!stdHome) {
-        std::cerr << "[Error] HOME environment variable is not set. TermScribe cannot initialize.\n";
-        std::exit(1);
-    }
-    
-    std::filesystem::path dir;
     const char* xdgDataHome = std::getenv("XDG_DATA_HOME");
+    std::filesystem::path baseDir;
 
-    if (xdgDataHome) {
-        dir = std::filesystem::path(xdgDataHome) / "termscribe";
-    } 
-    else {
-        dir = std::filesystem::path(stdHome) / ".local" / "share" / "termscribe";
-    }
-    std::error_code ec;
-    if (std::filesystem::exists(dir)) {
-        std::filesystem::create_directories(dir, ec);
-        if(ec){
-            std::cerr << "[Error] Failed to create data directory at " << dir << ": " << ec.message() << "\n";
-            std::exit(1);
+    if (xdgDataHome && *xdgDataHome != '\0') {
+        baseDir = std::filesystem::path(xdgDataHome);
+        if (!baseDir.is_absolute()) {
+            throw std::runtime_error(
+                "XDG_DATA_HOME must be an absolute path, but is set to '" +
+                baseDir.string() + "'");
         }
+    } else {
+        const char* home = std::getenv("HOME");
+        if (!home || *home == '\0') {
+            throw std::runtime_error(
+                "HOME is not set, and XDG_DATA_HOME is not set; "
+                "cannot determine the data directory");
+        }
+
+        const std::filesystem::path homeDir(home);
+        if (!homeDir.is_absolute()) {
+            throw std::runtime_error(
+                "HOME must be an absolute path, but is set to '" +
+                homeDir.string() + "'");
+        }
+        baseDir = homeDir / ".local" / "share";
+    }
+
+    const std::filesystem::path dir = baseDir / "termscribe";
+    std::filesystem::create_directories(dir);
+    if (!std::filesystem::is_directory(dir)) {
+        throw std::runtime_error(
+            "TermScribe data path exists but is not a directory: '" + dir.string() + "'");
     }
 
     return dir;
@@ -35,37 +43,5 @@ std::filesystem::path PathManager::getDataDir()
 
 std::filesystem::path PathManager::getDatabasePath()
 {
-    return getDataDir() / "history.db";
-}
-
-std::filesystem::path PathManager::getShellConfigFile()
-{
-    const char* stdHome = std::getenv("HOME");
-    if (!stdHome) {
-        std::cerr << "[Error] HOME environment variable is not set. Cannot locate shell config.\n";
-        std::exit(1);
-    }
-
-    std::filesystem::path homePath(stdHome);
-
-    struct passwd* pw = getpwuid(getuid());
-    if (pw && pw->pw_shell) {
-        std::string shellPath(pw->pw_shell);
-
-        if (shellPath.find("zsh") != std::string::npos) {
-            return homePath / ".zshrc";
-        }
-        if (shellPath.find("bash") != std::string::npos) {
-            return homePath / ".bashrc";
-        }
-    }
-    std::filesystem::path bashrc = std::filesystem::path(stdHome) / ".bashrc";
-    std::filesystem::path zshrc  = std::filesystem::path(stdHome) / ".zshrc";
-
-    if (std::filesystem::exists(zshrc)) return zshrc;
-    if (std::filesystem::exists(bashrc)) return bashrc;
-        
-    
-    std::cerr << "[Error] No supported shell configuration found (.bashrc or .zshrc).\n";
-    std::exit(1);
+    return ensureDataDir() / "history.db";
 }

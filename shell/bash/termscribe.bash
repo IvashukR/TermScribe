@@ -1,66 +1,206 @@
-_termscribe_json_escape()
-{
-    local value=$1
-    value=${value//\\/\\\\}
-    value=${value//\"/\\\"}
-    value=${value//$'\n'/\\n}
-    value=${value//$'\r'/\\r}
-    value=${value//$'\t'/\\t}
-    printf '%s' "$value"
-}
+if [[ $- != *i* ]]; then
+    return 0
+fi
 
-_termscribe_capture_start()
-{
-    if [[ ${_termscribe_started:-0} == 0 ]]; then
-        _termscribe_started_at=$EPOCHREALTIME
-        _termscribe_started_dir=$PWD
-        _termscribe_started=1
-    fi
-}
+if [[ ${_termscribe_loaded:-0} == 1 ]]; then
+    return 0
+fi
 
-_termscribe_prompt_hook()
-{
-    local status=$?
-    local finished_at=$EPOCHREALTIME
-    local history_entry=""
-    local command=""
+if [[ -z ${TERMSCRIBE_BIN:-} ]]; then
+    TERMSCRIBE_BIN=$(type -P termscribe 2>/dev/null) || TERMSCRIBE_BIN=""
+fi
 
-    if [[ ${_termscribe_started:-0} == 1 ]]; then
-        history_entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null) || history_entry=""
-
-        if [[ $history_entry =~ ^[[:space:]]*[0-9]+[[:space:]]+(.*)$ ]]; then
-            command=${BASH_REMATCH[1]}
-        fi
-
-        if [[ -n $command ]]; then
-            printf '{"command":"%s","status":%d,"started_at":"%s","finished_at":"%s","cwd_before":"%s","cwd_after":"%s"}\n' \
-                "$(_termscribe_json_escape "$command")" \
-                "$status" \
-                "$_termscribe_started_at" \
-                "$finished_at" \
-                "$(_termscribe_json_escape "$_termscribe_started_dir")" \
-                "$(_termscribe_json_escape "$PWD")" >&2
+if [[ -z ${TERMSCRIBE_BIN:-} ]]; then
+    _termscribe_script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || _termscribe_script_dir=""
+    if [[ -n $_termscribe_script_dir ]]; then
+        _termscribe_repo_root=$(cd -- "$_termscribe_script_dir/../.." && pwd -P) || _termscribe_repo_root=""
+        if [[ -n $_termscribe_repo_root && -x $_termscribe_repo_root/build/termscribe ]]; then
+            TERMSCRIBE_BIN="$_termscribe_repo_root/build/termscribe"
         fi
     fi
+    unset _termscribe_script_dir _termscribe_repo_root
+fi
 
-    _termscribe_started=0
-    return "$status"
-}
+if [[ -z ${TERMSCRIBE_BIN:-} || ! -x $TERMSCRIBE_BIN ]]; then
+    printf '[TermScribe] Executable termscribe not found. Build it or set TERMSCRIBE_BIN.\n' >&2
+    return 1
+fi
 
-_termscribe_install_prompt_hook()
+set -o history 2>/dev/null || true
+
+_termscribe_loaded=1
+
+_termscribe_cmd_active=0
+_termscribe_can_capture=0
+_termscribe_in_hook=0
+
+_termscribe_last_hist_num=""
+_termscribe_cmd=""
+_termscribe_started_at=""
+_termscribe_cwd_before=""
+
+_termscribe_now()
 {
-    local existing_prompt
-    existing_prompt=$(declare -p PROMPT_COMMAND 2>/dev/null)
-
-    if [[ $existing_prompt == "declare -a"* ]]; then
-        PROMPT_COMMAND+=("_termscribe_prompt_hook")
-    elif [[ -n $PROMPT_COMMAND ]]; then
-        PROMPT_COMMAND="_termscribe_prompt_hook;${PROMPT_COMMAND}"
+    if [[ -n ${EPOCHREALTIME:-} ]]; then
+        printf '%s' "$EPOCHREALTIME"
     else
-        PROMPT_COMMAND="_termscribe_prompt_hook"
+        date +%s
     fi
-
-    trap '_termscribe_capture_start' DEBUG
 }
 
-_termscribe_install_prompt_hook
+_termscribe_get_hist_num()
+{
+    local raw_entry=""
+    local trimmed=""
+    raw_entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null) || raw_entry=""
+    trimmed="${raw_entry#"${raw_entry%%[![:space:]]*}"}"
+    if [[ -n $trimmed ]]; then
+        printf '%s' "${trimmed%%[[:space:]]*}"
+    fi
+}
+
+_termscribe_get_cmd()
+{
+    local raw_entry=""
+    local trimmed=""
+    local hist_num=""
+    local cmd_text=""
+
+    raw_entry=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null) || raw_entry=""
+    trimmed="${raw_entry#"${raw_entry%%[![:space:]]*}"}"
+
+    if [[ -n $trimmed ]]; then
+        hist_num="${trimmed%%[[:space:]]*}"
+        cmd_text="${trimmed#*[[:space:]]}"
+        cmd_text="${cmd_text# }"
+    fi
+
+    if [[ -z $hist_num || $hist_num == "$_termscribe_last_hist_num" ]]; then
+        printf ''
+        return 0
+    fi
+
+    if [[ -z ${cmd_text//[[:space:]]/} ]]; then
+        _termscribe_last_hist_num=$hist_num
+        printf ''
+        return 0
+    fi
+
+    _termscribe_last_hist_num=$hist_num
+    printf '%s' "$cmd_text"
+}
+
+_termscribe_send_event()
+{
+    local status=$1
+    local finished_at=$2
+    local cwd_after=$3
+
+    _termscribe_in_hook=1
+
+    if [[ ${TERMSCRIBE_DEBUG:-0} == 1 ]]; then
+        printf '\n[TS DEBUG] cmd=%q | status=%s | start=%s | end=%s | before=%s | after=%s\n' \
+            "$_termscribe_cmd" \
+            "$status" \
+            "$_termscribe_started_at" \
+            "$finished_at" \
+            "$_termscribe_cwd_before" \
+            "$cwd_after" >&2
+    fi
+
+    if [[ ${TERMSCRIBE_PRINT_RECORD:-0} == 1 ]]; then
+        "$TERMSCRIBE_BIN" __record-event \
+            "--status=$status" \
+            "--started-at=$_termscribe_started_at" \
+            "--finished-at=$finished_at" \
+            "--cwd-before=$_termscribe_cwd_before" \
+            "--cwd-after=$cwd_after" \
+            -- "$_termscribe_cmd"
+    else
+        "$TERMSCRIBE_BIN" __record-event \
+            "--status=$status" \
+            "--started-at=$_termscribe_started_at" \
+            "--finished-at=$finished_at" \
+            "--cwd-before=$_termscribe_cwd_before" \
+            "--cwd-after=$cwd_after" \
+            -- "$_termscribe_cmd" >/dev/null
+    fi
+    local rc=$?
+
+    _termscribe_in_hook=0
+
+    if (( rc != 0 )); then
+        printf '[TermScribe] Failed to record event (exit=%d)\n' "$rc" >&2
+    fi
+}
+
+_termscribe_on_debug()
+{
+    if (( _termscribe_in_hook == 1 || _termscribe_can_capture == 0 )); then
+        return 0
+    fi
+
+    if [[ ${BASH_COMMAND:-} == *_termscribe_* ]]; then
+        return 0
+    fi
+
+    if (( _termscribe_cmd_active == 0 )); then
+        local raw_cmd
+        raw_cmd=$(_termscribe_get_cmd)
+
+        if [[ -z ${raw_cmd//[[:space:]]/} ]]; then
+            return 0
+        fi
+
+        _termscribe_cmd=$raw_cmd
+        _termscribe_started_at=$(_termscribe_now)
+        _termscribe_cwd_before=$PWD
+        _termscribe_cmd_active=1
+        _termscribe_can_capture=0
+    fi
+}
+
+_termscribe_on_prompt()
+{
+    local last_status=$1
+    local finished_at
+    local cwd_after
+
+    _termscribe_in_hook=1
+    _termscribe_can_capture=0
+
+    if (( _termscribe_cmd_active == 1 )); then
+        finished_at=$(_termscribe_now)
+        cwd_after=$PWD
+        _termscribe_send_event "$last_status" "$finished_at" "$cwd_after"
+    fi
+
+    if [[ -z $_termscribe_last_hist_num ]]; then
+        _termscribe_last_hist_num=$(_termscribe_get_hist_num)
+    fi
+
+    _termscribe_cmd_active=0
+    _termscribe_cmd=""
+    _termscribe_started_at=""
+    _termscribe_cwd_before=""
+    _termscribe_can_capture=1
+    _termscribe_in_hook=0
+
+    return "$last_status"
+}
+
+if [[ -z $(builtin trap -p DEBUG) ]]; then
+    trap '_termscribe_on_debug' DEBUG
+else
+    printf '[TermScribe] Warning: DEBUG trap already exists; hook not attached.\n' >&2
+fi
+
+_termscribe_prompt_prefix='_termscribe_on_prompt "$?"'
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND=("$_termscribe_prompt_prefix" "${PROMPT_COMMAND[@]}")
+elif [[ -n ${PROMPT_COMMAND:-} ]]; then
+    PROMPT_COMMAND="${_termscribe_prompt_prefix};${PROMPT_COMMAND}"
+else
+    PROMPT_COMMAND="$_termscribe_prompt_prefix"
+fi
+unset _termscribe_prompt_prefix

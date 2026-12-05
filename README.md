@@ -1,62 +1,145 @@
 # TermScribe
 
-TermScribe records interactive Bash commands and provides a command-line
-history browser.
+**A searchable command history for interactive Bash.**
+
+TermScribe records commands together with their exit status, timestamps, and
+working directories. Browse recent commands, search past commands, or reopen a
+match in your shell without executing it.
+
+> TermScribe stores its own history database. It does not replace or clean
+> Bash's native history.
+
+## Features
+
+- Record commands from interactive Bash sessions.
+- Search recorded commands by text, time range, and success/failure status.
+- Open a searchable history picker with **Ctrl+R**. Type to filter, use the
+  arrow keys to select, press **Enter** to put a command on the prompt, or
+  **Esc** to cancel. The selected command is not run automatically.
+- Clear the picker query with **Ctrl+U**.
+- View recent failures, usage statistics, and daily activity.
+- Skip recording an individual command explicitly.
+- Clear TermScribe's stored history with a confirmation prompt.
+
+## Requirements
+
+- Linux or WSL
+- Bash
+- CMake
+- A C++17-compatible compiler
+
+The installer builds from source and does not require `sudo`.
 
 ## Install
 
-The installer targets Linux/WSL with Bash, CMake, and a C++17 compiler.
-
-From the project directory, run:
+Clone the repository and run the installer:
 
 ```bash
+git clone https://github.com/IvashukR/termscribe.git
+cd termscribe
 ./install.sh
 ```
 
 The installer builds TermScribe and installs it for the current user:
 
-- executable: `~/.local/bin/termscribe`
-- Bash integration: `~/.local/share/termscribe/termscribe.bash`
-- Bash startup: adds a managed block to `~/.bashrc`
+| Component | Location |
+| --- | --- |
+| CLI executable | `~/.local/bin/termscribe` |
+| Bash integration | `~/.local/share/termscribe/termscribe.bash` |
+| Recorded history | `$XDG_DATA_HOME/termscribe/history.db`, or `~/.local/share/termscribe/history.db` by default |
 
-No `sudo` access is needed. Open a new Bash session, or load the configuration
-in the current session:
+It adds a managed block to `~/.bashrc` to add `~/.local/bin` to `PATH` and
+load the Bash integration. Open a new Bash session, or apply the configuration
+now:
 
 ```bash
 source ~/.bashrc
 ```
 
-Check the installation:
+Check that the command is available:
 
 ```bash
 termscribe --help
 termscribe history
 ```
 
-Run `./install.sh` again to rebuild and update the installed files.
+Running `./install.sh` again rebuilds and updates the installed files.
 
-To run a command without saving that invocation to TermScribe:
+## Usage
+
+Show available commands:
 
 ```bash
-TERMSCRIBE_SKIP_RECORD=1 <command>
+termscribe help
+termscribe help search
 ```
 
-For example:
+Browse and search recorded commands:
+
+```bash
+termscribe history --limit 50
+termscribe search "git commit"
+termscribe search "cmake" --failed
+termscribe failures --limit 10
+```
+
+View activity and statistics:
+
+```bash
+termscribe stats
+termscribe activity --days 14
+```
+
+Delete all commands stored by TermScribe. The command asks before deleting:
+
+```bash
+termscribe clear
+```
+
+### Skip one command
+
+Prefix a command with `TERMSCRIBE_SKIP_RECORD=1` to keep that invocation out
+of TermScribe's database:
 
 ```bash
 TERMSCRIBE_SKIP_RECORD=1 curl https://example.com
 ```
 
-To clear TermScribe's recorded history, run `termscribe clear`. The command
-asks for confirmation before deleting entries.
+This only affects TermScribe. Bash may still save the command in its own
+history.
 
 ## Uninstall
 
-From the project directory, run:
+From the cloned project directory, run:
 
 ```bash
 ./install.sh --uninstall
 ```
 
-This removes the installed executable, Bash hook, and installer-managed block
-from `~/.bashrc`. It does not delete the command history stored by TermScribe.
+This removes the installed executable, Bash integration, and installer-managed
+block from `~/.bashrc`. It intentionally keeps the recorded history database.
+
+## Build manually
+
+If you prefer not to use the installer:
+
+```bash
+cmake -S . -B build
+cmake --build build --target termscribe
+```
+
+The executable will be at `build/termscribe`. To enable Bash recording for the
+current session, source the hook:
+
+```bash
+source shell/bash/termscribe.bash
+```
+
+## Notes
+
+- **Ctrl+R replaces Bash's default reverse history search** in the configured
+  Bash keymaps while the TermScribe integration is loaded.
+- TermScribe's database is separate from Bash history. Clearing or skipping
+  commands in TermScribe does not clear or modify Bash's history.
+- The project currently targets interactive Bash on Linux/WSL; other shells
+  and operating systems are not supported by the installer.

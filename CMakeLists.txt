@@ -4,6 +4,12 @@ project(TermScribe C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+add_library(tabulate INTERFACE)
+add_library(tabulate::tabulate ALIAS tabulate)
+target_include_directories(tabulate INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tabulate/include"
+)
+
 find_package(Threads REQUIRED)
 
 add_library(sqlite3_amalgamation STATIC third_party/sqlite3/sqlite3.c)
@@ -23,4 +29,4 @@ target_include_directories(termscribe PRIVATE
     third_party/cli11
 )
 
-target_link_libraries(termscribe PRIVATE sqlite3_amalgamation)
+target_link_libraries(termscribe PRIVATE sqlite3_amalgamation tabulate::tabulate)

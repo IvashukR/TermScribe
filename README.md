@@ -119,6 +119,14 @@ From the cloned project directory, run:
 This removes the installed executable, Bash integration, and installer-managed
 block from `~/.bashrc`. It intentionally keeps the recorded history database.
 
+### Command history
+
+![TermScribe command history](docs/images/history.png)
+
+### Interactive search
+
+![TermScribe Ctrl+R history search](docs/images/picker.png)
+
 ## Build manually
 
 If you prefer not to use the installer:

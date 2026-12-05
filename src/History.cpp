@@ -1,13 +1,16 @@
 #include "History.hpp"
 
-#include <algorithm>
+#include <clocale>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
+
+#include <tabulate/table.hpp>
 
 #include "TimeUtils.hpp"
 
@@ -16,7 +19,7 @@ namespace
 std::string shortenPath(const std::string& path)
 {
     const char* home = std::getenv("HOME");
-    if (home && !path.empty()) {
+    if (home && *home) {
         const std::string homePath(home);
         if (path == homePath) {
             return "~";
@@ -28,24 +31,47 @@ std::string shortenPath(const std::string& path)
     return path;
 }
 
-std::string formatDuration(std::int64_t durationMs)
+std::string safeText(const std::string& value)
 {
-    if (durationMs < 0) {
-        return "-";
+    std::string result;
+    for (unsigned char character : value) {
+        switch (character) {
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\t': result += "\\t"; break;
+        default:
+            result += character < 0x20 || character == 0x7f
+                ? '?'
+                : static_cast<char>(character);
+        }
     }
-    if (durationMs < 1000) {
-        return std::to_string(durationMs) + " ms";
+    return result;
+}
+
+bool useColors()
+{
+    return ::isatty(STDOUT_FILENO) && std::getenv("NO_COLOR") == nullptr;
+}
+
+std::string formatResult(const CommandRecord& record)
+{
+    return std::string(record.status == 0 ? "Success" : "Failed") +
+        " (exit code " + std::to_string(record.status) + ")";
+}
+
+std::string formatDuration(std::int64_t duration)
+{
+    if (duration < 0) {
+        return "Unknown";
+    }
+    if (duration < 1000) {
+        return std::to_string(duration) + " ms";
     }
 
     std::ostringstream output;
-    output << std::fixed << std::setprecision(durationMs < 10000 ? 2 : 1)
-           << durationMs / 1000.0 << " s";
+    output << std::fixed << std::setprecision(duration < 10000 ? 2 : 1)
+           << duration / 1000.0 << " s";
     return output.str();
-}
-
-std::string formatStatus(int status)
-{
-    return status == 0 ? "OK" : "ERR " + std::to_string(status);
 }
 } // namespace
 
@@ -85,50 +111,55 @@ void printHistory(
         return;
     }
 
-    std::vector<std::string> timezones;
-    std::vector<std::string> directories;
-    std::size_t timezoneWidth = 9;
-    std::size_t directoryWidth = 3;
+    std::setlocale(LC_CTYPE, "");
+    const bool colors = useColors();
+    const char* titleColor = colors ? "\033[1;36m" : "";
+    const char* successColor = colors ? "\033[1;32m" : "";
+    const char* errorColor = colors ? "\033[1;31m" : "";
+    const char* reset = colors ? "\033[0m" : "";
+    std::cout << titleColor << "Recent commands" << reset
+              << "  " << records.size() << " shown\n\n";
+
     for (const CommandRecord& record : records) {
-        std::string cwd = shortenPath(record.cwdAfter);
-        if (record.cwdAfter != record.cwdBefore) {
-            cwd += " <- " + shortenPath(record.cwdBefore);
+        tabulate::Table details;
+        details.add_row({"FIELD", "DETAILS"});
+        details.add_row({"Started", formatLocalTime(record.startedAtMs, record.utcOffsetSeconds)});
+        details.add_row({"Time zone", record.timezone + " " + formatUtcOffset(record.utcOffsetSeconds)});
+        details.add_row({"Result", formatResult(record)});
+        details.add_row({"Duration", formatDuration(record.finishedAtMs - record.startedAtMs)});
+        details.add_row({"Directory before", safeText(shortenPath(record.cwdBefore))});
+        details.add_row({"Directory after", safeText(shortenPath(record.cwdAfter))});
+        details.add_row({"Command", "$ " + safeText(record.command)});
+        details.format().multi_byte_characters(true).locale("");
+        details.column(0).format().width(20);
+        details.column(1).format().width(56);
+
+        if (colors) {
+            details.format().border_color(tabulate::Color::cyan);
+            for (std::size_t column = 0; column < 2; ++column) {
+                details[0][column].format()
+                    .font_color(tabulate::Color::blue)
+                    .font_style({tabulate::FontStyle::bold});
+            }
+            for (std::size_t row = 1; row < details.size(); ++row) {
+                details[row][0].format()
+                    .font_color(tabulate::Color::grey)
+                    .font_style({tabulate::FontStyle::bold});
+            }
+            details[3][1].format()
+                .font_color(record.status == 0
+                    ? tabulate::Color::green
+                    : tabulate::Color::red)
+                .font_style({tabulate::FontStyle::bold});
+            details[7][1].format()
+                .font_color(tabulate::Color::cyan)
+                    .font_style({tabulate::FontStyle::bold});
         }
 
-        const std::string timezone = record.timezone + " " + formatUtcOffset(record.utcOffsetSeconds);
-        timezones.push_back(timezone);
-        directories.push_back(cwd);
-        timezoneWidth = std::max(timezoneWidth, timezone.size());
-        directoryWidth = std::max(directoryWidth, cwd.size());
-    }
-
-    constexpr std::size_t idWidth = 5;
-    constexpr std::size_t timeWidth = 23;
-    constexpr std::size_t statusWidth = 6;
-    constexpr std::size_t durationWidth = 9;
-    std::cout << std::right << std::setw(idWidth) << "ID" << "  "
-              << std::left << std::setw(timeWidth) << "EVENT TIME" << "  "
-              << std::setw(statusWidth) << "STATUS" << "  "
-              << std::setw(durationWidth) << "DURATION" << "  "
-              << std::setw(timezoneWidth) << "TIMEZONE" << "  "
-              << std::setw(directoryWidth) << "CWD" << "  COMMAND\n";
-    std::cout << std::string(idWidth, '-') << "  "
-              << std::string(timeWidth, '-') << "  "
-              << std::string(statusWidth, '-') << "  "
-              << std::string(durationWidth, '-') << "  "
-              << std::string(timezoneWidth, '-') << "  "
-              << std::string(directoryWidth, '-') << "  -------\n";
-
-    for (std::size_t i = 0; i < records.size(); ++i) {
-        const CommandRecord& record = records[i];
-        std::cout << std::setw(5) << record.id << "  "
-                  << std::left << std::setw(23)
-                  << formatLocalTime(record.startedAtMs, record.utcOffsetSeconds)
-                  << "  " << std::setw(6) << formatStatus(record.status)
-                  << "  " << std::setw(9)
-                  << formatDuration(record.finishedAtMs - record.startedAtMs)
-                  << "  " << std::setw(timezoneWidth) << timezones[i]
-                  << "  " << std::setw(directoryWidth) << directories[i]
-                  << "  " << record.command << '\n';
+        const char* statusColor = record.status == 0 ? successColor : errorColor;
+        const char* status = record.status == 0 ? "SUCCESS" : "FAILED";
+        std::cout << titleColor << '#' << record.id << reset << "  "
+                  << statusColor << status << reset << '\n'
+                  << details << "\n\n";
     }
 }

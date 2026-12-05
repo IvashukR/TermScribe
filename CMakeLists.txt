@@ -1,27 +1,24 @@
 cmake_minimum_required(VERSION 3.14)
-project(TermScribe CXX)
+project(TermScribe C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include(FetchContent)
-find_package(CLI11 2.4 CONFIG QUIET)
-if(NOT CLI11_FOUND)
-    FetchContent_Declare(
-        CLI11
-        GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
-        GIT_TAG v2.4.2
-        GIT_SHALLOW TRUE
-    )
-    FetchContent_MakeAvailable(CLI11)
-endif()
+find_package(Threads REQUIRED)
+
+add_library(sqlite3_amalgamation STATIC third_party/sqlite3/sqlite3.c)
+target_include_directories(sqlite3_amalgamation PUBLIC third_party/sqlite3)
+target_link_libraries(sqlite3_amalgamation PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(termscribe
     main.cpp
     src/PathManager.cpp
-    include/PathManager.hpp
-    include/CommandEvent.hpp
+    src/Storage.cpp
 )
 
-target_include_directories(termscribe PRIVATE include)
-target_link_libraries(termscribe PRIVATE CLI11::CLI11)
+target_include_directories(termscribe PRIVATE
+    include
+    third_party/cli11
+)
+
+target_link_libraries(termscribe PRIVATE sqlite3_amalgamation)

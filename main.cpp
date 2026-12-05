@@ -1,21 +1,17 @@
-#include <CLI/CLI.hpp>
-
 #include <exception>
 #include <iostream>
 
 #include "CommandEvent.hpp"
 #include "PathManager.hpp"
+#include "Storage.hpp"
+#include "CLI11.hpp"
 
 namespace
 {
 int recordEvent(const CommandEvent& event)
 {
-    std::cout << "command=" << event.command << '\n'
-              << "status=" << event.status << '\n'
-              << "started_at=" << event.startedAt << '\n'
-              << "finished_at=" << event.finishedAt << '\n'
-              << "cwd_before=" << event.cwdBefore << '\n'
-              << "cwd_after=" << event.cwdAfter << '\n';
+    Storage storage(PathManager::getDatabasePath());
+    storage.insertEvent(event);
     return 0;
 }
 

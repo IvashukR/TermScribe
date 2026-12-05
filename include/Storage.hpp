@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ShellCommandEvent.hpp"
@@ -22,6 +23,30 @@ struct CommandRecord
     std::string cwdAfter;
 };
 
+struct CommandMatch
+{
+    std::string command;
+    int status = 0;
+    std::int64_t runCount = 0;
+};
+
+struct CommandStats
+{
+    std::int64_t total = 0;
+    std::int64_t successful = 0;
+    std::int64_t failed = 0;
+    std::int64_t averageDurationMs = 0;
+    std::vector<std::pair<std::string, std::int64_t>> mostUsedCommands;
+};
+
+struct DailyActivity
+{
+    std::string date;
+    std::int64_t total = 0;
+    std::int64_t successful = 0;
+    std::int64_t failed = 0;
+};
+
 class Storage
 {
 public:
@@ -35,11 +60,25 @@ public:
     Storage& operator=(Storage&& other) noexcept;
 
     void insertEvent(const ShellCommandEvent& event);
+    std::int64_t clearHistory();
     std::vector<CommandRecord> recentEvents(std::size_t limit) const;
+    std::vector<CommandRecord> searchEvents(
+        const std::string& text,
+        std::int64_t fromMs,
+        std::int64_t toMs,
+        std::size_t limit,
+        bool failedOnly) const;
+    std::vector<CommandMatch> searchUniqueCommands(
+        const std::string& text,
+        std::size_t limit) const;
     std::vector<CommandRecord> eventsBetween(
         std::int64_t fromMs,
         std::int64_t toMs,
         std::size_t limit) const;
+    CommandStats commandStats() const;
+    std::vector<DailyActivity> dailyActivity(
+        std::int64_t fromMs,
+        std::int64_t toMs) const;
 
 private:
     void initSchema();

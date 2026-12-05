@@ -29,4 +29,7 @@ target_include_directories(termscribe PRIVATE
     third_party/cli11
 )
 
-target_link_libraries(termscribe PRIVATE sqlite3_amalgamation tabulate::tabulate)
+target_link_libraries(termscribe PRIVATE
+    sqlite3_amalgamation
+    tabulate::tabulate
+)

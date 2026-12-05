@@ -2,7 +2,21 @@ if [[ $- != *i* ]]; then
     return 0
 fi
 
+_termscribe_bind_history_search()
+{
+    bind -m emacs-standard -x '"\C-r": _termscribe_history_search' &&
+        bind -m emacs-meta -x '"\C-r": _termscribe_history_search' &&
+        bind -m emacs-ctlx -x '"\C-r": _termscribe_history_search' &&
+        bind -m vi-insert -x '"\C-r": _termscribe_history_search' &&
+        bind -m vi-command -x '"\C-r": _termscribe_history_search' &&
+        bind -m vi-move -x '"\C-r": _termscribe_history_search' &&
+        bind -x '"\C-r": _termscribe_history_search'
+}
+
 if [[ ${_termscribe_loaded:-0} == 1 ]]; then
+    if declare -F _termscribe_history_search >/dev/null; then
+        _termscribe_bind_history_search
+    fi
     return 0
 fi
 
@@ -13,12 +27,18 @@ fi
 if [[ -z ${TERMSCRIBE_BIN:-} ]]; then
     _termscribe_script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || _termscribe_script_dir=""
     if [[ -n $_termscribe_script_dir ]]; then
+        if [[ -x $_termscribe_script_dir/../../bin/termscribe ]]; then
+            TERMSCRIBE_BIN="$_termscribe_script_dir/../../bin/termscribe"
+        fi
+    fi
+    if [[ -z ${TERMSCRIBE_BIN:-} && -n $_termscribe_script_dir ]]; then
         _termscribe_repo_root=$(cd -- "$_termscribe_script_dir/../.." && pwd -P) || _termscribe_repo_root=""
         if [[ -n $_termscribe_repo_root && -x $_termscribe_repo_root/build/termscribe ]]; then
             TERMSCRIBE_BIN="$_termscribe_repo_root/build/termscribe"
         fi
+        unset _termscribe_repo_root
     fi
-    unset _termscribe_script_dir _termscribe_repo_root
+    unset _termscribe_script_dir
 fi
 
 if [[ -z ${TERMSCRIBE_BIN:-} || ! -x $TERMSCRIBE_BIN ]]; then
@@ -38,6 +58,7 @@ _termscribe_last_hist_num=""
 _termscribe_cmd=""
 _termscribe_started_at=""
 _termscribe_cwd_before=""
+_termscribe_skipped_command=0
 
 _termscribe_now()
 {
@@ -152,6 +173,12 @@ _termscribe_on_debug()
             return 0
         fi
 
+        if [[ $raw_cmd =~ ^[[:space:]]*TERMSCRIBE_SKIP_RECORD=1[[:space:]] ]]; then
+            _termscribe_skipped_command=1
+            _termscribe_can_capture=0
+            return 0
+        fi
+
         _termscribe_cmd=$raw_cmd
         _termscribe_started_at=$(_termscribe_now)
         _termscribe_cwd_before=$PWD
@@ -175,6 +202,11 @@ _termscribe_on_prompt()
         _termscribe_send_event "$last_status" "$finished_at" "$cwd_after"
     fi
 
+    if (( _termscribe_skipped_command == 1 )); then
+        printf '[TermScribe] Command was not saved to TermScribe.\n'
+        _termscribe_skipped_command=0
+    fi
+
     if [[ -z $_termscribe_last_hist_num ]]; then
         _termscribe_last_hist_num=$(_termscribe_get_hist_num)
     fi
@@ -189,10 +221,39 @@ _termscribe_on_prompt()
     return "$last_status"
 }
 
+_termscribe_history_search()
+{
+    local original_line="$READLINE_LINE"
+    local selected
+
+    _termscribe_in_hook=1
+    selected=$("$TERMSCRIBE_BIN" __interactive-history -- "$original_line")
+    local picker_status=$?
+    _termscribe_in_hook=0
+    if (( picker_status != 0 )); then
+        READLINE_LINE=$original_line
+        READLINE_POINT=${#READLINE_LINE}
+        printf '\n[TermScribe] History search failed; your input was kept.\n'
+        return 0
+    fi
+
+    if [[ -n $selected ]]; then
+        READLINE_LINE=$selected
+        READLINE_POINT=${#READLINE_LINE}
+    else
+        READLINE_LINE=$original_line
+        READLINE_POINT=${#READLINE_LINE}
+    fi
+}
+
 if [[ -z $(builtin trap -p DEBUG) ]]; then
     trap '_termscribe_on_debug' DEBUG
 else
     printf '[TermScribe] Warning: DEBUG trap already exists; hook not attached.\n' >&2
+fi
+
+if ! _termscribe_bind_history_search; then
+    printf '[TermScribe] Warning: could not bind Ctrl+R for history search.\n' >&2
 fi
 
 _termscribe_prompt_prefix='_termscribe_on_prompt "$?"'

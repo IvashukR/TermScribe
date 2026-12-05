@@ -262,6 +262,12 @@ void Storage::insertEvent(const ShellCommandEvent& event)
     }
 }
 
+std::int64_t Storage::clearHistory()
+{
+    execSql("DELETE FROM commands;");
+    return sqlite3_changes(db_);
+}
+
 std::vector<CommandRecord> Storage::eventsBetween(
     std::int64_t fromMs,
     std::int64_t toMs,
@@ -360,4 +366,230 @@ LIMIT ?1;
     }
 
     return records;
+}
+
+std::vector<CommandRecord> Storage::searchEvents(
+    const std::string& text,
+    std::int64_t fromMs,
+    std::int64_t toMs,
+    std::size_t limit,
+    bool failedOnly) const
+{
+    sqlite3_stmt* stmt = nullptr;
+    constexpr const char* sql = R"SQL(
+SELECT id, command, status, started_at, finished_at, timezone, utc_offset, cwd_before, cwd_after
+FROM commands
+WHERE command LIKE ?1 ESCAPE '\' COLLATE NOCASE
+  AND started_at >= ?2 AND started_at < ?3
+  AND (?4 = 0 OR status != 0)
+ORDER BY started_at DESC, id DESC
+LIMIT ?5;
+)SQL";
+
+    int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare command search: ") + sqlite3_errmsg(db_));
+    }
+
+    std::string pattern = "%";
+    for (const char character : text) {
+        if (character == '\\' || character == '%' || character == '_') {
+            pattern += '\\';
+        }
+        pattern += character;
+    }
+    pattern += '%';
+
+    sqlite3_bind_text(stmt, 1, pattern.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, fromMs);
+    sqlite3_bind_int64(stmt, 3, toMs);
+    sqlite3_bind_int(stmt, 4, failedOnly ? 1 : 0);
+    sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(limit));
+
+    std::vector<CommandRecord> records;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const auto columnText = [](sqlite3_stmt* row, int column) {
+            const unsigned char* value = sqlite3_column_text(row, column);
+            return value ? std::string(reinterpret_cast<const char*>(value)) : std::string();
+        };
+
+        CommandRecord record;
+        record.id = sqlite3_column_int64(stmt, 0);
+        record.command = columnText(stmt, 1);
+        record.status = sqlite3_column_int(stmt, 2);
+        record.startedAtMs = sqlite3_column_int64(stmt, 3);
+        record.finishedAtMs = sqlite3_column_int64(stmt, 4);
+        record.timezone = columnText(stmt, 5);
+        record.utcOffsetSeconds = sqlite3_column_int64(stmt, 6);
+        record.cwdBefore = columnText(stmt, 7);
+        record.cwdAfter = columnText(stmt, 8);
+        records.push_back(std::move(record));
+    }
+
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        throw std::runtime_error(
+            std::string("Failed to search command history: ") + sqlite3_errmsg(db_));
+    }
+
+    return records;
+}
+
+std::vector<CommandMatch> Storage::searchUniqueCommands(
+    const std::string& text,
+    std::size_t limit) const
+{
+    sqlite3_stmt* stmt = nullptr;
+    constexpr const char* sql = R"SQL(
+SELECT latest.command, latest.status, matches.run_count
+FROM (
+    SELECT command, MAX(id) AS latest_id, COUNT(*) AS run_count
+    FROM commands
+    WHERE command LIKE ?1 ESCAPE '\' COLLATE NOCASE
+    GROUP BY command
+) AS matches
+JOIN commands AS latest ON latest.id = matches.latest_id
+ORDER BY latest.id DESC
+LIMIT ?2;
+)SQL";
+
+    int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare unique command search: ") + sqlite3_errmsg(db_));
+    }
+
+    std::string pattern = "%";
+    for (const char character : text) {
+        if (character == '\\' || character == '%' || character == '_') {
+            pattern += '\\';
+        }
+        pattern += character;
+    }
+    pattern += '%';
+
+    sqlite3_bind_text(stmt, 1, pattern.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(limit));
+
+    std::vector<CommandMatch> matches;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char* command = sqlite3_column_text(stmt, 0);
+        matches.push_back({
+            command ? reinterpret_cast<const char*>(command) : "",
+            sqlite3_column_int(stmt, 1),
+            sqlite3_column_int64(stmt, 2)});
+    }
+
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        throw std::runtime_error(
+            std::string("Failed to search unique commands: ") + sqlite3_errmsg(db_));
+    }
+
+    return matches;
+}
+
+CommandStats Storage::commandStats() const
+{
+    CommandStats stats;
+    sqlite3_stmt* stmt = nullptr;
+    constexpr const char* summarySql = R"SQL(
+SELECT COUNT(*),
+       SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END),
+       AVG(CASE WHEN finished_at >= started_at THEN finished_at - started_at END)
+FROM commands;
+)SQL";
+
+    int rc = sqlite3_prepare_v2(db_, summarySql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare command statistics: ") + sqlite3_errmsg(db_));
+    }
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        stats.total = sqlite3_column_int64(stmt, 0);
+        stats.successful = sqlite3_column_int64(stmt, 1);
+        stats.failed = sqlite3_column_int64(stmt, 2);
+        stats.averageDurationMs = sqlite3_column_type(stmt, 3) == SQLITE_NULL
+            ? -1
+            : sqlite3_column_int64(stmt, 3);
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_ROW) {
+        throw std::runtime_error(
+            std::string("Failed to read command statistics: ") + sqlite3_errmsg(db_));
+    }
+
+    constexpr const char* popularSql = R"SQL(
+SELECT command, COUNT(*) AS uses
+FROM commands
+GROUP BY command
+ORDER BY uses DESC, command COLLATE NOCASE ASC
+LIMIT 5;
+)SQL";
+    rc = sqlite3_prepare_v2(db_, popularSql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare popular commands query: ") + sqlite3_errmsg(db_));
+    }
+
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char* command = sqlite3_column_text(stmt, 0);
+        stats.mostUsedCommands.emplace_back(
+            command ? reinterpret_cast<const char*>(command) : "",
+            sqlite3_column_int64(stmt, 1));
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        throw std::runtime_error(
+            std::string("Failed to read popular commands: ") + sqlite3_errmsg(db_));
+    }
+    return stats;
+}
+
+std::vector<DailyActivity> Storage::dailyActivity(
+    std::int64_t fromMs,
+    std::int64_t toMs) const
+{
+    sqlite3_stmt* stmt = nullptr;
+    constexpr const char* sql = R"SQL(
+SELECT date((started_at / 1000) + utc_offset, 'unixepoch') AS local_date,
+       COUNT(*),
+       SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END)
+FROM commands
+WHERE started_at >= ?1 AND started_at < ?2
+GROUP BY local_date
+ORDER BY local_date ASC;
+)SQL";
+
+    int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare daily activity query: ") + sqlite3_errmsg(db_));
+    }
+
+    sqlite3_bind_int64(stmt, 1, fromMs);
+    sqlite3_bind_int64(stmt, 2, toMs);
+
+    std::vector<DailyActivity> activity;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char* date = sqlite3_column_text(stmt, 0);
+        DailyActivity day;
+        day.date = date ? reinterpret_cast<const char*>(date) : "";
+        day.total = sqlite3_column_int64(stmt, 1);
+        day.successful = sqlite3_column_int64(stmt, 2);
+        day.failed = sqlite3_column_int64(stmt, 3);
+        activity.push_back(std::move(day));
+    }
+
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        throw std::runtime_error(
+            std::string("Failed to read daily activity: ") + sqlite3_errmsg(db_));
+    }
+
+    return activity;
 }

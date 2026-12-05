@@ -2,7 +2,7 @@
 
 #include <string>
 
-struct CommandEvent
+struct ShellCommandEvent
 {
     std::string command;
     int status = 0;

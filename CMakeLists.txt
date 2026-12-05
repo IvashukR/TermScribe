@@ -14,6 +14,8 @@ add_executable(termscribe
     main.cpp
     src/PathManager.cpp
     src/Storage.cpp
+    src/TimeUtils.cpp
+    src/History.cpp
 )
 
 target_include_directories(termscribe PRIVATE

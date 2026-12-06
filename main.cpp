@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <exception>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -104,6 +106,73 @@ int clearHistory(bool skipConfirmation)
               << (deleted == 1 ? "" : "s") << ".\n";
     return 0;
 }
+
+std::filesystem::path defaultBashHistoryPath()
+{
+    const char* historyFile = std::getenv("HISTFILE");
+    if (historyFile && *historyFile) {
+        return historyFile;
+    }
+
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) {
+        throw std::runtime_error(
+            "Cannot locate Bash history: set HISTFILE or HOME, or pass --file");
+    }
+    return std::filesystem::path(home) / ".bash_history";
+}
+
+int importBashHistory(
+    const std::filesystem::path& historyPath,
+    bool skipConfirmation)
+{
+    const std::filesystem::path sourcePath = std::filesystem::canonical(historyPath);
+    const std::vector<BashHistoryEntry> entries = readBashHistory(sourcePath);
+    if (entries.empty()) {
+        std::cout << "No commands found in " << sourcePath << ".\n";
+        return 0;
+    }
+
+    const std::size_t untimed = static_cast<std::size_t>(std::count_if(
+        entries.begin(), entries.end(),
+        [](const BashHistoryEntry& entry) { return entry.timestampMs == 0; }));
+
+    std::cout << "Bash history file: " << sourcePath << '\n'
+              << "Commands found: " << entries.size() << '\n'
+              << "Commands without timestamps: " << untimed << '\n'
+              << "Bash history does not contain exit status or working directory; "
+                 "those fields will be marked unknown.\n";
+    if (untimed > 0) {
+        std::cout << "Commands without timestamps will not appear in date-filtered "
+                     "reports or daily activity.\n";
+    }
+
+    if (!skipConfirmation) {
+        if (!isatty(STDIN_FILENO)) {
+            throw std::runtime_error(
+                "Import requires confirmation in a terminal; use --yes to confirm explicitly");
+        }
+        std::cout << "Import these commands? [y/N]: " << std::flush;
+        std::string answer;
+        if (!std::getline(std::cin, answer) ||
+            (answer != "y" && answer != "Y" && answer != "yes" && answer != "YES")) {
+            std::cout << "Nothing was imported.\n";
+            return 0;
+        }
+    }
+
+    Storage storage(PathManager::getDatabasePath());
+    const std::size_t imported = storage.importBashHistory(sourcePath, entries);
+    std::cout << "Imported " << imported << " command"
+              << (imported == 1 ? "" : "s") << ".";
+    if (imported < entries.size()) {
+        std::cout << " Skipped " << entries.size() - imported
+                  << " already imported command"
+                  << (entries.size() - imported == 1 ? "" : "s") << ".";
+    }
+    std::cout << '\n';
+    return 0;
+}
 } // namespace
 
 int main(int argc, char* argv[])
@@ -168,6 +237,15 @@ int main(int argc, char* argv[])
         CLI::App* stats = app.add_subcommand(
             "stats", "Show command history statistics");
 
+        std::string importFile;
+        bool skipImportConfirmation = false;
+        CLI::App* import = app.add_subcommand(
+            "import", "Import commands from Bash history");
+        import->add_option("--file,-f", importFile,
+            "Bash history file (defaults to exported HISTFILE or ~/.bash_history)");
+        import->add_flag("--yes,-y", skipImportConfirmation,
+            "Import without asking for confirmation");
+
         bool skipClearConfirmation = false;
         CLI::App* clear = app.add_subcommand(
             "clear", "Delete all commands recorded by TermScribe");
@@ -206,6 +284,7 @@ int main(int argc, char* argv[])
             "  termscribe history --limit 50\n"
             "  termscribe search \"git commit\" --failed\n"
             "  termscribe failures --limit 10\n"
+            "  termscribe import\n"
             "  termscribe clear\n"
             "  TERMSCRIBE_SKIP_RECORD=1 <command>");
 
@@ -253,6 +332,12 @@ int main(int argc, char* argv[])
             Storage storage(PathManager::getDatabasePath());
             printStats(storage);
             return 0;
+        }
+        if (*import) {
+            return importBashHistory(
+                importFile.empty() ? defaultBashHistoryPath()
+                                   : std::filesystem::path(importFile),
+                skipImportConfirmation);
         }
         if (*clear) return clearHistory(skipClearConfirmation);
         if (*failures) {

@@ -246,8 +246,12 @@ void drawHistoryPicker(
         const std::size_t end = std::min(matches.size(), scrollOffset + visibleRows);
         for (std::size_t index = scrollOffset; index < end; ++index) {
             const ScoredMatch& item = matches[index];
-            const std::string status = item.match.status == 0 ? "OK" : "FAIL";
-            const std::string statusColor = item.match.status == 0 ? green : red;
+            const std::string status = item.match.status == kUnknownCommandStatus
+                ? "N/A"
+                : (item.match.status == 0 ? "OK" : "FAIL");
+            const std::string statusColor = item.match.status == kUnknownCommandStatus
+                ? yellow
+                : (item.match.status == 0 ? green : red);
             const std::string marker = index == selected ? "  > " : "    ";
             std::ostringstream row;
             row << marker << std::left << std::setw(5) << status
@@ -378,6 +382,9 @@ bool useColors()
 
 std::string formatResult(const CommandRecord& record)
 {
+    if (record.status == kUnknownCommandStatus) {
+        return "Unknown (imported from Bash history)";
+    }
     return std::string(record.status == 0 ? "Success" : "Failed") +
         " (exit code " + std::to_string(record.status) + ")";
 }
@@ -494,12 +501,32 @@ void printRecords(
     for (const CommandRecord& record : records) {
         tabulate::Table details;
         details.add_row({"FIELD", "DETAILS"});
-        details.add_row({"Started", formatLocalTime(record.startedAtMs, record.utcOffsetSeconds)});
-        details.add_row({"Time zone", record.timezone + " " + formatUtcOffset(record.utcOffsetSeconds)});
+        details.add_row({
+            "Started",
+            record.startedAtMs > 0
+                ? formatLocalTime(record.startedAtMs, record.utcOffsetSeconds)
+                : "Unknown (not in Bash history)"});
+        details.add_row({
+            "Time zone",
+            record.startedAtMs > 0
+                ? record.timezone + " " + formatUtcOffset(record.utcOffsetSeconds)
+                : "Unknown"});
         details.add_row({"Result", formatResult(record)});
-        details.add_row({"Duration", formatDuration(record.finishedAtMs - record.startedAtMs)});
-        details.add_row({"Directory before", safeText(shortenPath(record.cwdBefore))});
-        details.add_row({"Directory after", safeText(shortenPath(record.cwdAfter))});
+        details.add_row({
+            "Duration",
+            record.status == kUnknownCommandStatus
+                ? "Unknown"
+                : formatDuration(record.finishedAtMs - record.startedAtMs)});
+        details.add_row({
+            "Directory before",
+            record.cwdBefore.empty()
+                ? "Unknown (not in Bash history)"
+                : safeText(shortenPath(record.cwdBefore))});
+        details.add_row({
+            "Directory after",
+            record.cwdAfter.empty()
+                ? "Unknown (not in Bash history)"
+                : safeText(shortenPath(record.cwdAfter))});
         details.add_row({"Command", "$ " + safeText(record.command)});
         details.format().multi_byte_characters(true).locale("");
         details.column(0).format().width(20);
@@ -517,18 +544,28 @@ void printRecords(
                     .font_color(tabulate::Color::grey)
                     .font_style({tabulate::FontStyle::bold});
             }
-            details[3][1].format()
-                .font_color(record.status == 0
-                    ? tabulate::Color::green
-                    : tabulate::Color::red)
-                .font_style({tabulate::FontStyle::bold});
+            if (record.status == kUnknownCommandStatus) {
+                details[3][1].format()
+                    .font_color(tabulate::Color::yellow)
+                    .font_style({tabulate::FontStyle::bold});
+            } else {
+                details[3][1].format()
+                    .font_color(record.status == 0
+                        ? tabulate::Color::green
+                        : tabulate::Color::red)
+                    .font_style({tabulate::FontStyle::bold});
+            }
             details[7][1].format()
                 .font_color(tabulate::Color::cyan)
                 .font_style({tabulate::FontStyle::bold});
         }
 
-        const char* statusColor = record.status == 0 ? successColor : errorColor;
-        const char* status = record.status == 0 ? "SUCCESS" : "FAILED";
+        const char* statusColor = record.status == kUnknownCommandStatus
+            ? (colors ? "\033[1;33m" : "")
+            : (record.status == 0 ? successColor : errorColor);
+        const char* status = record.status == kUnknownCommandStatus
+            ? "IMPORTED"
+            : (record.status == 0 ? "SUCCESS" : "FAILED");
         std::cout << titleColor << '#' << record.id << reset << "  "
                   << statusColor << status << reset << '\n'
                   << details << "\n\n";
@@ -588,17 +625,22 @@ void printStats(Storage& storage)
     summary.add_row({"Total commands", std::to_string(stats.total)});
     summary.add_row({"Successful", std::to_string(stats.successful)});
     summary.add_row({"Failed", std::to_string(stats.failed)});
+    summary.add_row({"Unknown result", std::to_string(stats.unknown)});
     summary.add_row({
         "Average duration",
-        stats.total == 0 ? "N/A" : formatDuration(stats.averageDurationMs)});
+        stats.successful + stats.failed == 0
+            ? "N/A"
+            : formatDuration(stats.averageDurationMs)});
 
     std::ostringstream successRate;
-    successRate << std::fixed << std::setprecision(1)
-                << (stats.total == 0
-                    ? 0.0
-                    : 100.0 * static_cast<double>(stats.successful) /
-                        static_cast<double>(stats.total))
-                << '%';
+    if (stats.successful + stats.failed == 0) {
+        successRate << "N/A";
+    } else {
+        successRate << std::fixed << std::setprecision(1)
+                    << 100.0 * static_cast<double>(stats.successful) /
+                        static_cast<double>(stats.successful + stats.failed)
+                    << '%';
+    }
     summary.add_row({"Success rate", successRate.str()});
     summary.format().multi_byte_characters(true).locale("");
     summary.column(0).format().width(22);
@@ -674,11 +716,11 @@ void printActivity(Storage& storage, std::size_t days)
         1, (maximum + 19) / 20);
 
     tabulate::Table table;
-    table.add_row({"DAY", "ACTIVITY", "COMMANDS", "SUCCESSFUL", "FAILED"});
+    table.add_row({"DAY", "ACTIVITY", "COMMANDS", "SUCCESSFUL", "FAILED", "UNKNOWN"});
     for (const CalendarDay& date : dates) {
         const auto found = byDate.find(date.key);
         const DailyActivity day = found == byDate.end()
-            ? DailyActivity{date.key, 0, 0, 0}
+            ? DailyActivity{date.key, 0, 0, 0, 0}
             : found->second;
         const std::int64_t barLength = day.total == 0
             ? 0
@@ -691,7 +733,8 @@ void printActivity(Storage& storage, std::size_t days)
             bar,
             std::to_string(day.total),
             std::to_string(day.successful),
-            std::to_string(day.failed)});
+            std::to_string(day.failed),
+            std::to_string(day.unknown)});
     }
 
     table.format().multi_byte_characters(true).locale("");
@@ -734,9 +777,7 @@ void printActivity(Storage& storage, std::size_t days)
 
 std::string interactiveHistorySearch(Storage& storage, std::string query)
 {
-    constexpr std::size_t candidateLimit = 2000;
-    const std::vector<CommandMatch> commands =
-        storage.searchUniqueCommands("", candidateLimit);
+    const std::vector<CommandMatch> commands = storage.uniqueCommands();
     TerminalDescriptor terminal(open("/dev/tty", O_RDWR));
     const int terminalFd = terminal.get();
     if (terminalFd < 0) {

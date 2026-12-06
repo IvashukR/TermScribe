@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 
 CREATE INDEX IF NOT EXISTS idx_commands_id ON commands(id DESC);
+
+CREATE TABLE IF NOT EXISTS imported_history_entries (
+    source_path TEXT NOT NULL,
+    entry_key   TEXT NOT NULL,
+    PRIMARY KEY (source_path, entry_key)
+);
 )SQL";
 
 constexpr const char* kInsertSql = R"SQL(
@@ -262,10 +268,105 @@ void Storage::insertEvent(const ShellCommandEvent& event)
     }
 }
 
+std::size_t Storage::importBashHistory(
+    const std::filesystem::path& sourcePath,
+    const std::vector<BashHistoryEntry>& entries)
+{
+    constexpr const char* ledgerSql = R"SQL(
+INSERT OR IGNORE INTO imported_history_entries (source_path, entry_key)
+VALUES (?1, ?2);
+)SQL";
+    sqlite3_stmt* ledger = nullptr;
+    sqlite3_stmt* command = nullptr;
+    int rc = sqlite3_prepare_v2(db_, ledgerSql, -1, &ledger, nullptr);
+    if (rc != SQLITE_OK) {
+        throw std::runtime_error(
+            std::string("Failed to prepare Bash history import: ") + sqlite3_errmsg(db_));
+    }
+
+    rc = sqlite3_prepare_v2(db_, kInsertSql, -1, &command, nullptr);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(ledger);
+        throw std::runtime_error(
+            std::string("Failed to prepare imported command insert: ") + sqlite3_errmsg(db_));
+    }
+
+    const std::string timezone = timezoneName();
+    std::size_t imported = 0;
+    bool transactionStarted = false;
+    try {
+        execSql("BEGIN IMMEDIATE;");
+        transactionStarted = true;
+        for (const BashHistoryEntry& entry : entries) {
+            sqlite3_reset(ledger);
+            sqlite3_clear_bindings(ledger);
+            sqlite3_bind_text(
+                ledger, 1, sourcePath.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(
+                ledger, 2, entry.key.c_str(), -1, SQLITE_TRANSIENT);
+            rc = sqlite3_step(ledger);
+            if (rc != SQLITE_DONE) {
+                throw std::runtime_error(
+                    std::string("Failed to track imported Bash history: ") +
+                    sqlite3_errmsg(db_));
+            }
+            if (sqlite3_changes(db_) == 0) {
+                continue;
+            }
+
+            sqlite3_reset(command);
+            sqlite3_clear_bindings(command);
+            sqlite3_bind_text(
+                command, 1, entry.command.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(command, 2, kUnknownCommandStatus);
+            sqlite3_bind_int64(command, 3, entry.timestampMs);
+            sqlite3_bind_int64(command, 4, entry.timestampMs);
+            const std::string entryTimezone = entry.timestampMs > 0
+                ? timezone
+                : "Unknown";
+            sqlite3_bind_text(
+                command, 5, entryTimezone.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(
+                command, 6,
+                entry.timestampMs > 0 ? utcOffsetSeconds(entry.timestampMs) : 0);
+            sqlite3_bind_text(command, 7, "", 0, SQLITE_STATIC);
+            sqlite3_bind_text(command, 8, "", 0, SQLITE_STATIC);
+            rc = sqlite3_step(command);
+            if (rc != SQLITE_DONE) {
+                throw std::runtime_error(
+                    std::string("Failed to insert imported Bash command: ") +
+                    sqlite3_errmsg(db_));
+            }
+            ++imported;
+        }
+        execSql("COMMIT;");
+    } catch (...) {
+        sqlite3_finalize(ledger);
+        sqlite3_finalize(command);
+        if (transactionStarted) {
+            execSql("ROLLBACK;");
+        }
+        throw;
+    }
+
+    sqlite3_finalize(ledger);
+    sqlite3_finalize(command);
+    return imported;
+}
+
 std::int64_t Storage::clearHistory()
 {
-    execSql("DELETE FROM commands;");
-    return sqlite3_changes(db_);
+    execSql("BEGIN IMMEDIATE;");
+    try {
+        execSql("DELETE FROM commands;");
+        const std::int64_t deleted = sqlite3_changes(db_);
+        execSql("DELETE FROM imported_history_entries;");
+        execSql("COMMIT;");
+        return deleted;
+    } catch (...) {
+        execSql("ROLLBACK;");
+        throw;
+    }
 }
 
 std::vector<CommandRecord> Storage::eventsBetween(
@@ -381,7 +482,7 @@ SELECT id, command, status, started_at, finished_at, timezone, utc_offset, cwd_b
 FROM commands
 WHERE command LIKE ?1 ESCAPE '\' COLLATE NOCASE
   AND started_at >= ?2 AND started_at < ?3
-  AND (?4 = 0 OR status != 0)
+  AND (?4 = 0 OR status > 0)
 ORDER BY started_at DESC, id DESC
 LIMIT ?5;
 )SQL";
@@ -436,9 +537,7 @@ LIMIT ?5;
     return records;
 }
 
-std::vector<CommandMatch> Storage::searchUniqueCommands(
-    const std::string& text,
-    std::size_t limit) const
+std::vector<CommandMatch> Storage::uniqueCommands() const
 {
     sqlite3_stmt* stmt = nullptr;
     constexpr const char* sql = R"SQL(
@@ -446,12 +545,10 @@ SELECT latest.command, latest.status, matches.run_count, latest.cwd_before
 FROM (
     SELECT command, MAX(id) AS latest_id, COUNT(*) AS run_count
     FROM commands
-    WHERE command LIKE ?1 ESCAPE '\' COLLATE NOCASE
     GROUP BY command
 ) AS matches
 JOIN commands AS latest ON latest.id = matches.latest_id
-ORDER BY latest.id DESC
-LIMIT ?2;
+ORDER BY latest.id DESC;
 )SQL";
 
     int rc = sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
@@ -459,18 +556,6 @@ LIMIT ?2;
         throw std::runtime_error(
             std::string("Failed to prepare unique command search: ") + sqlite3_errmsg(db_));
     }
-
-    std::string pattern = "%";
-    for (const char character : text) {
-        if (character == '\\' || character == '%' || character == '_') {
-            pattern += '\\';
-        }
-        pattern += character;
-    }
-    pattern += '%';
-
-    sqlite3_bind_text(stmt, 1, pattern.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(limit));
 
     std::vector<CommandMatch> matches;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -499,8 +584,10 @@ CommandStats Storage::commandStats() const
     constexpr const char* summarySql = R"SQL(
 SELECT COUNT(*),
        SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END),
-       SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END),
-       AVG(CASE WHEN finished_at >= started_at THEN finished_at - started_at END)
+       SUM(CASE WHEN status > 0 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status < 0 THEN 1 ELSE 0 END),
+       AVG(CASE WHEN status >= 0 AND finished_at >= started_at
+           THEN finished_at - started_at END)
 FROM commands;
 )SQL";
 
@@ -514,9 +601,10 @@ FROM commands;
         stats.total = sqlite3_column_int64(stmt, 0);
         stats.successful = sqlite3_column_int64(stmt, 1);
         stats.failed = sqlite3_column_int64(stmt, 2);
-        stats.averageDurationMs = sqlite3_column_type(stmt, 3) == SQLITE_NULL
+        stats.unknown = sqlite3_column_int64(stmt, 3);
+        stats.averageDurationMs = sqlite3_column_type(stmt, 4) == SQLITE_NULL
             ? -1
-            : sqlite3_column_int64(stmt, 3);
+            : sqlite3_column_int64(stmt, 4);
     }
     sqlite3_finalize(stmt);
     if (rc != SQLITE_ROW) {
@@ -560,7 +648,8 @@ std::vector<DailyActivity> Storage::dailyActivity(
 SELECT date((started_at / 1000) + utc_offset, 'unixepoch') AS local_date,
        COUNT(*),
        SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END),
-       SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END)
+       SUM(CASE WHEN status > 0 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status < 0 THEN 1 ELSE 0 END)
 FROM commands
 WHERE started_at >= ?1 AND started_at < ?2
 GROUP BY local_date
@@ -584,6 +673,7 @@ ORDER BY local_date ASC;
         day.total = sqlite3_column_int64(stmt, 1);
         day.successful = sqlite3_column_int64(stmt, 2);
         day.failed = sqlite3_column_int64(stmt, 3);
+        day.unknown = sqlite3_column_int64(stmt, 4);
         activity.push_back(std::move(day));
     }
 

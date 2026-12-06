@@ -16,10 +16,12 @@ match in your shell without executing it.
 - Open a searchable history picker with **Ctrl+R**. Type to filter, use the
   arrow keys to select, press **Enter** to put a command on the prompt, or
   **Esc** to cancel. Search supports fuzzy matches and ranks equally relevant
-  commands by the current directory and how often they were run. The selected
-  command is not run automatically.
+  commands across the full recorded history by the current directory and how
+  often they were run. The selected command is not run automatically.
 - Clear the picker query with **Ctrl+U**.
 - View recent failures, usage statistics, and daily activity.
+- Import existing commands from a Bash history file, with confirmation and
+  duplicate protection.
 - Skip recording an individual command explicitly.
 - Clear TermScribe's stored history with a confirmation prompt.
 
@@ -84,6 +86,30 @@ termscribe search "git commit"
 termscribe search "cmake" --failed
 termscribe failures --limit 10
 ```
+
+Import commands from the default Bash history file (an exported `$HISTFILE`,
+or `~/.bash_history`). If your shell uses a custom, non-exported `HISTFILE`,
+pass it explicitly with `--file`. TermScribe shows a preview and asks before
+importing:
+
+```bash
+termscribe import
+```
+
+Choose a different history file with `--file`. Use `--yes` only when you
+intentionally want to skip the confirmation:
+
+```bash
+termscribe import --file ~/backups/bash_history
+termscribe import --yes
+```
+
+Bash history contains command text and may contain private data. Review the
+source file before importing. Imported commands are marked with unknown exit
+status and working directory because Bash history does not store those values.
+If the file has no timestamps, imported entries have unknown dates and are
+excluded from date-filtered reports and daily activity. Re-importing the same
+file skips entries already imported from it.
 
 View activity and statistics:
 

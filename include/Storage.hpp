@@ -28,6 +28,7 @@ struct CommandMatch
     std::string command;
     int status = 0;
     std::int64_t runCount = 0;
+    std::string cwdBefore;
 };
 
 struct CommandStats

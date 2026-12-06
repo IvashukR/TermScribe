@@ -15,7 +15,9 @@ match in your shell without executing it.
 - Search recorded commands by text, time range, and success/failure status.
 - Open a searchable history picker with **Ctrl+R**. Type to filter, use the
   arrow keys to select, press **Enter** to put a command on the prompt, or
-  **Esc** to cancel. The selected command is not run automatically.
+  **Esc** to cancel. Search supports fuzzy matches and ranks equally relevant
+  commands by the current directory and how often they were run. The selected
+  command is not run automatically.
 - Clear the picker query with **Ctrl+U**.
 - View recent failures, usage statistics, and daily activity.
 - Skip recording an individual command explicitly.

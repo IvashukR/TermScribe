@@ -442,7 +442,7 @@ std::vector<CommandMatch> Storage::searchUniqueCommands(
 {
     sqlite3_stmt* stmt = nullptr;
     constexpr const char* sql = R"SQL(
-SELECT latest.command, latest.status, matches.run_count
+SELECT latest.command, latest.status, matches.run_count, latest.cwd_before
 FROM (
     SELECT command, MAX(id) AS latest_id, COUNT(*) AS run_count
     FROM commands
@@ -475,10 +475,12 @@ LIMIT ?2;
     std::vector<CommandMatch> matches;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         const unsigned char* command = sqlite3_column_text(stmt, 0);
+        const unsigned char* cwdBefore = sqlite3_column_text(stmt, 3);
         matches.push_back({
             command ? reinterpret_cast<const char*>(command) : "",
             sqlite3_column_int(stmt, 1),
-            sqlite3_column_int64(stmt, 2)});
+            sqlite3_column_int64(stmt, 2),
+            cwdBefore ? reinterpret_cast<const char*>(cwdBefore) : ""});
     }
 
     sqlite3_finalize(stmt);

@@ -97,6 +97,7 @@ struct ScoredMatch
 {
     CommandMatch match;
     int score = 0;
+    bool sameDirectory = false;
 };
 
 std::string lowercase(const std::string& value)
@@ -116,10 +117,46 @@ int fuzzyScore(const std::string& value, const std::string& query)
     }
 
     const std::size_t position = command.find(needle);
-    if (position == std::string::npos) {
-        return -1;
+    if (position == 0) {
+        return 300000;
     }
-    return (position == 0 ? 100000 : 50000) - static_cast<int>(position);
+    if (position != std::string::npos) {
+        const bool atWordStart = position > 0 &&
+            (command[position - 1] == ' ' || command[position - 1] == '/' ||
+             command[position - 1] == '_' || command[position - 1] == '-' ||
+             command[position - 1] == '.');
+        return 200000 - static_cast<int>(std::min<std::size_t>(position, 100000)) +
+            (atWordStart ? 1000 : 0);
+    }
+
+    std::size_t commandPosition = 0;
+    std::size_t previousPosition = std::string::npos;
+    int score = 100000;
+    for (const char character : needle) {
+        commandPosition = command.find(character, commandPosition);
+        if (commandPosition == std::string::npos) {
+            return -1;
+        }
+
+        score += 10;
+        if (commandPosition == 0 ||
+            command[commandPosition - 1] == ' ' ||
+            command[commandPosition - 1] == '/' ||
+            command[commandPosition - 1] == '_' ||
+            command[commandPosition - 1] == '-' ||
+            command[commandPosition - 1] == '.') {
+            score += 20;
+        }
+        if (previousPosition != std::string::npos) {
+            const std::size_t gap = commandPosition - previousPosition - 1;
+            score += gap == 0 ? 15 : -static_cast<int>(std::min<std::size_t>(gap, 1000));
+        } else {
+            score -= static_cast<int>(std::min<std::size_t>(commandPosition, 1000));
+        }
+        previousPosition = commandPosition;
+        ++commandPosition;
+    }
+    return score;
 }
 
 std::string displayCommand(const std::string& command, std::size_t width)
@@ -136,19 +173,31 @@ std::string displayCommand(const std::string& command, std::size_t width)
 
 std::vector<ScoredMatch> matchingCommands(
     const std::vector<CommandMatch>& commands,
-    const std::string& query)
+    const std::string& query,
+    const std::string& currentDirectory)
 {
     std::vector<ScoredMatch> results;
     for (const CommandMatch& command : commands) {
         const int score = fuzzyScore(command.command, query);
         if (score >= 0) {
-            results.push_back({command, score});
+            results.push_back({
+                command,
+                score,
+                !currentDirectory.empty() && command.cwdBefore == currentDirectory});
         }
     }
-    std::stable_sort(results.begin(), results.end(),
-        [](const ScoredMatch& left, const ScoredMatch& right) {
-            return left.score > right.score;
-        });
+    if (!query.empty()) {
+        std::stable_sort(results.begin(), results.end(),
+            [](const ScoredMatch& left, const ScoredMatch& right) {
+                if (left.score != right.score) {
+                    return left.score > right.score;
+                }
+                if (left.sameDirectory != right.sameDirectory) {
+                    return left.sameDirectory;
+                }
+                return left.match.runCount > right.match.runCount;
+            });
+    }
     return results;
 }
 
@@ -184,7 +233,9 @@ void drawHistoryPicker(
            << reset << "\n\n  "
            << blue << "COMMANDS" << reset << "  "
            << matches.size() << (matches.size() == 1 ? " match" : " matches")
-           << (query.empty() ? "  |  Recent first" : "  |  Starts-with first, then contains")
+           << (query.empty()
+                ? "  |  Recent first"
+                : "  |  Best match, current folder, then most used")
            << "\n\n";
 
     if (matches.empty()) {
@@ -714,7 +765,16 @@ std::string interactiveHistorySearch(Storage& storage, std::string query)
         size.ws_row = 24;
     }
     const bool colors = std::getenv("NO_COLOR") == nullptr;
-    std::vector<ScoredMatch> matches = matchingCommands(commands, query);
+    const char* shellDirectory = std::getenv("PWD");
+    char currentDirectoryBuffer[4096]{};
+    const std::string currentDirectory =
+        shellDirectory && shellDirectory[0] == '/'
+            ? shellDirectory
+            : (getcwd(currentDirectoryBuffer, sizeof(currentDirectoryBuffer))
+                ? currentDirectoryBuffer
+                : "");
+    std::vector<ScoredMatch> matches =
+        matchingCommands(commands, query, currentDirectory);
     std::size_t selected = 0;
     std::size_t scrollOffset = 0;
     bool done = false;
@@ -766,7 +826,7 @@ std::string interactiveHistorySearch(Storage& storage, std::string query)
         } else if (key == 21) {
             query.clear();
             selected = 0;
-            matches = matchingCommands(commands, query);
+            matches = matchingCommands(commands, query, currentDirectory);
         } else if (key == 127 || key == 8) {
             if (!query.empty()) {
                 query.pop_back();
@@ -775,12 +835,12 @@ std::string interactiveHistorySearch(Storage& storage, std::string query)
                     query.pop_back();
                 }
                 selected = 0;
-                matches = matchingCommands(commands, query);
+                matches = matchingCommands(commands, query, currentDirectory);
             }
         } else if (key >= 0x20 && key != 0x7f) {
             query.push_back(key);
             selected = 0;
-            matches = matchingCommands(commands, query);
+            matches = matchingCommands(commands, query, currentDirectory);
         }
     }
 

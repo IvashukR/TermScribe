@@ -6,9 +6,12 @@
 #include <utility>
 #include <vector>
 
+#include "BashHistory.hpp"
 #include "ShellCommandEvent.hpp"
 
 struct sqlite3;
+
+constexpr int kUnknownCommandStatus = -1;
 
 struct CommandRecord
 {
@@ -36,6 +39,7 @@ struct CommandStats
     std::int64_t total = 0;
     std::int64_t successful = 0;
     std::int64_t failed = 0;
+    std::int64_t unknown = 0;
     std::int64_t averageDurationMs = 0;
     std::vector<std::pair<std::string, std::int64_t>> mostUsedCommands;
 };
@@ -46,6 +50,7 @@ struct DailyActivity
     std::int64_t total = 0;
     std::int64_t successful = 0;
     std::int64_t failed = 0;
+    std::int64_t unknown = 0;
 };
 
 class Storage
@@ -61,6 +66,9 @@ public:
     Storage& operator=(Storage&& other) noexcept;
 
     void insertEvent(const ShellCommandEvent& event);
+    std::size_t importBashHistory(
+        const std::filesystem::path& sourcePath,
+        const std::vector<BashHistoryEntry>& entries);
     std::int64_t clearHistory();
     std::vector<CommandRecord> recentEvents(std::size_t limit) const;
     std::vector<CommandRecord> searchEvents(
@@ -69,9 +77,7 @@ public:
         std::int64_t toMs,
         std::size_t limit,
         bool failedOnly) const;
-    std::vector<CommandMatch> searchUniqueCommands(
-        const std::string& text,
-        std::size_t limit) const;
+    std::vector<CommandMatch> uniqueCommands() const;
     std::vector<CommandRecord> eventsBetween(
         std::int64_t fromMs,
         std::int64_t toMs,

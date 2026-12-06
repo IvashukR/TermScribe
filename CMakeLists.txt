@@ -18,6 +18,7 @@ target_link_libraries(sqlite3_amalgamation PUBLIC Threads::Threads ${CMAKE_DL_LI
 
 add_executable(termscribe
     main.cpp
+    src/BashHistory.cpp
     src/PathManager.cpp
     src/Storage.cpp
     src/TimeUtils.cpp
